@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BGP Graceful Shutdown 演练台</title>
+<title>BGP 演练台 · GSHUT 与备用邻居前缀超限恢复</title>
 <style>
   :root {
     --bg: #0f172a; --panel: #1e293b; --line: #334155; --txt: #e2e8f0;
@@ -34,6 +34,11 @@
   button:disabled { opacity: .45; cursor: not-allowed; }
   input[type=number] { width: 90px; background: #0f172a; color: var(--txt);
                        border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+  textarea { width: 100%; background: #0f172a; color: var(--txt);
+             border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px;
+             font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+             resize: vertical; }
+  textarea:focus, input[type=number]:focus { outline: 1px solid var(--info); border-color: var(--info); }
   .badge { display: inline-block; padding: 2px 8px; border-radius: 999px;
            font-size: 12px; white-space: nowrap; }
   .b-ok { background: rgba(22,163,74,.18); color: #4ade80; }
@@ -46,23 +51,63 @@
             display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
   .banner.go { background: rgba(22,163,74,.15); border: 1px solid var(--ok); }
   .banner.no { background: rgba(220,38,38,.12); border: 1px solid var(--bad); }
-  .rib-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
-  .rib-card .title { display: flex; justify-content: space-between; margin-bottom: 6px; }
+  .rib-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .rib-card .title { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+  .rib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 10px; }
   .muted { color: var(--muted); }
   .gshut-row { display: flex; align-items: center; justify-content: space-between;
-               padding: 10px 0; border-bottom: 1px solid var(--line); }
+               padding: 10px 0; border-bottom: 1px solid var(--line); gap: 10px; }
   .gshut-row:last-child { border-bottom: 0; }
   .state-on { color: #f87171; font-weight: 700; }
   .state-off { color: #4ade80; font-weight: 700; }
   .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
   .records-wrap { max-height: 360px; overflow-y: auto; }
   code { background: #0f172a; padding: 1px 5px; border-radius: 4px; }
+
+  /* ---- 前缀上限演练面板 ---- */
+  .pe-tabs { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .pe-tab { background: #0f172a; color: var(--muted); border-radius: 0; padding: 7px 18px; }
+  .pe-tab.active { background: var(--info); color: #fff; }
+  .nb-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px; margin: 12px 0; }
+  .nb-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; cursor: pointer;
+            background: #0f172a; transition: border-color .15s; }
+  .nb-card:hover { border-color: var(--info); }
+  .nb-card.active-pe { outline: 2px solid var(--info); outline-offset: -2px; }
+  .nb-card.stopped { border-color: rgba(220,38,38,.6); background: rgba(220,38,38,.08); }
+  .nb-card.up { border-color: rgba(22,163,74,.4); }
+  .nb-card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+  .nb-card-count { font-size: 18px; font-weight: 700; margin: 2px 0; }
+  .nb-form { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 10px 0; }
+  .nb-form label { display: flex; align-items: center; gap: 8px; }
+  .textarea-label { display: block; margin: 10px 0 4px; color: var(--muted); font-size: 13px; }
+  .nb-count-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 0 8px; }
+  .nb-count-num { font-size: 26px; font-weight: 800; color: #93c5fd; }
+  .nb-box { border-radius: 8px; padding: 10px 12px; margin: 8px 0; font-size: 13px; }
+  .nb-stop-box { background: rgba(220,38,38,.12); border: 1px solid var(--bad); }
+  .nb-rec-box.ok { background: rgba(22,163,74,.12); border: 1px solid var(--ok); }
+  .nb-rec-box.bad { background: rgba(217,119,6,.14); border: 1px solid var(--warn); }
+  .nb-list-title { margin: 12px 0 6px; font-size: 13px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; background: #0f172a;
+          border: 1px solid var(--line); border-radius: 999px; padding: 2px 6px 2px 10px; font-size: 12px; }
+  .chip code { background: transparent; padding: 0; }
+  .chip-x { background: transparent; color: var(--muted); padding: 0 6px; font-size: 14px; line-height: 1.4;
+            border-radius: 999px; }
+  .chip-x:hover { background: var(--bad); color: #fff; }
+  .event-log { list-style: none; margin: 0; padding: 0; max-height: 170px; overflow-y: auto;
+               border: 1px solid var(--line); border-radius: 8px; background: #0f172a; }
+  .event-log li { padding: 5px 10px; border-bottom: 1px solid #1e293b; font-size: 12.5px; }
+  .event-log li:last-child { border-bottom: 0; }
+  .event-log li.ev-stop { color: #f87171; }
+  .event-log li.ev-reject { color: #fbbf24; }
+  .event-log li.ev-recover, .event-log li.ev-restore { color: #86efac; }
+  .event-log li.ev-withdraw { color: #fcd34d; }
 </style>
 </head>
 <body>
 <header>
-  <h1>BGP Graceful Shutdown 演练台</h1>
-  <span class="gen">主用专线 primary 计划检修 · 备用专线 backup 全程保持接通</span>
+  <h1>BGP 演练台</h1>
+  <span class="gen">主用 primary 计划检修 · 备用 backup 全程接通 · 备用 BGP 邻居前缀超限停收 / 手动恢复演练</span>
   <span class="gen" id="gen-box"></span>
 </header>
 <main class="grid">
@@ -83,18 +128,58 @@
     </section>
 
     <section class="panel">
-      <h2>③ 备用通告撤回 / 恢复（按网段，主用线保持接通）</h2>
-      <div id="backup-box"></div>
+      <h2>③ 备用 BGP 邻居前缀上限演练（maximum-prefix 超限恢复）</h2>
+      <div class="toolbar">
+        <span>本端 PE：</span>
+        <div class="pe-tabs" id="pe-tabs">
+          <button type="button" class="pe-tab" data-pe="A">PE-A</button>
+          <button type="button" class="pe-tab" data-pe="B">PE-B</button>
+        </div>
+        <span class="muted" id="peer-hint"></span>
+      </div>
+
+      <div class="nb-overview" id="neighbor-overview"></div>
+
+      <div class="nb-form">
+        <label>前缀上限（条）
+          <input type="number" id="prefix-limit-input" min="0" max="10000" step="1" value="2">
+        </label>
+        <button id="set-limit-btn">设置上限并计数</button>
+        <span class="muted">按变更后清单的<b>不同前缀</b>计数；没选作最优路由的也算；计数 &gt; 上限即停收</span>
+      </div>
+
+      <label class="textarea-label" for="prefix-textarea">
+        对端在备用线上通告的 IPv4 前缀清单（每行一条，也可用逗号 / 空格 / 中文标点分隔；
+        自动规范化并去重，<b>整批替换</b>当前清单）：
+      </label>
+      <textarea id="prefix-textarea" rows="5" spellcheck="false"
+        placeholder="10.11.1.0/24&#10;10.11.2.0/24&#10;172.16.10.0/24"></textarea>
+      <div class="toolbar" style="margin-top:8px">
+        <button id="replace-list-btn">整批替换清单</button>
+        <button id="fill-sample-btn" class="secondary">填入超限示例（5 条去重）</button>
+        <button id="recover-neighbor-btn" class="warn">手动恢复邻居</button>
+        <span id="nb-action-msg" class="muted"></span>
+      </div>
+
+      <div id="nb-status"></div>
+      <div id="nb-list"></div>
+      <div id="nb-events"></div>
     </section>
   </div>
 
   <section class="panel">
-    <h2>④ 真实 UDP 试包（按各端当时最优路由转发，回执可延迟）</h2>
+    <h2>④ 备用通告逐网段撤回 / 恢复（与③的清单同源，操作会更新清单与通告计数）</h2>
+    <div class="rib-grid" id="backup-box"></div>
+  </section>
+
+  <section class="panel">
+    <h2>⑤ 真实 UDP 试包（按各端当时剩余最优路由转发，回执可延迟）</h2>
     <div class="toolbar">
       <label>回执延迟(ms) <input type="number" id="delay-input" min="0" max="30000" value="0"></label>
       <button id="probe-all">全部方向试包</button>
       <button id="probe-all-delayed" class="warn">全部方向延迟试包(1500ms)</button>
-      <span class="muted">超时阈值 1000ms；延迟 &gt; 1000ms 的回执会先超时，若期间选路变化再标记为旧路由作废</span>
+      <span class="muted">超时阈值 1000ms；延迟 &gt; 1000ms 的回执会先超时，若期间选路变化再标记为旧路由作废；
+      邻居停收后试包自动改走剩余路由（如主用线）</span>
     </div>
     <table id="probe-table"><thead><tr>
       <th>源端</th><th>对端业务网段</th><th>当前最优路由</th><th>操作</th>
@@ -102,7 +187,7 @@
   </section>
 
   <section class="panel">
-    <h2>⑤ 逐包回执明细（最新在上）</h2>
+    <h2>⑥ 逐包回执明细（最新在上）</h2>
     <div class="records-wrap">
       <table id="records-table"><thead><tr>
         <th>#</th><th>时间</th><th>方向</th><th>发出线路</th><th>包代数/当前代数</th>
@@ -123,6 +208,7 @@ const STATUS_TEXT = {
   no_route: ["无有效路由", "b-bad"],
 };
 let state = null;
+let selectedPE = "A";
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -138,6 +224,7 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 const badge = (text, cls) => el("span", { class: "badge " + cls }, text);
+const fmtTime = (ts) => ts ? new Date(ts * 1000).toLocaleTimeString("zh-CN", { hour12: false }) : "—";
 
 async function api(path, body) {
   const resp = await fetch(path, {
@@ -146,12 +233,15 @@ async function api(path, body) {
     body: JSON.stringify(body),
   });
   if (!resp.ok) {
-    const detail = (await resp.json().catch(() => ({}))).detail || resp.status;
+    let detail = resp.status;
+    try { const j = await resp.json(); detail = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail); }
+    catch (e) { /* 非 JSON 错误体 */ }
     alert("操作失败: " + detail);
     return null;
   }
+  const data = await resp.json();
   await refresh();
-  return resp.json();
+  return data;
 }
 
 async function refresh() {
@@ -167,6 +257,7 @@ function render() {
   renderBanner(probes.readiness);
   renderReadiness(probes.readiness, eng.generation);
   renderGshut(eng);
+  renderNeighbor(eng);
   renderBackup(eng);
   renderProbeTable(eng);
   renderRecords(probes.records, eng.generation);
@@ -191,7 +282,7 @@ function renderReadiness(rd, currentGen) {
       : badge("未测", "b-muted");
     tb.append(el("tr", {},
       el("td", {}, "PE-" + it.router + " →"),
-      el("td", {}, it.label + " " , el("code", {}, it.prefix)),
+      el("td", {}, it.label + " ", el("code", {}, it.prefix)),
       el("td", {}, genCell),
       el("td", {}, stBadge),
       el("td", { class: it.ok ? "" : "muted" }, it.reason)));
@@ -219,38 +310,171 @@ function renderGshut(eng) {
   }
 }
 
+/* ---------------- ③ 备用邻居前缀上限演练 ---------------- */
+
+function selectPE(r) {
+  selectedPE = r;
+  if (state) render();
+}
+
+function renderNeighbor(eng) {
+  // PE 切换标签
+  for (const btn of document.querySelectorAll(".pe-tab")) {
+    btn.classList.toggle("active", btn.dataset.pe === selectedPE);
+  }
+  const pol = eng.neighbors[selectedPE];
+  document.getElementById("peer-hint").textContent =
+    `本端 PE-${selectedPE} 的备用线 BGP 邻居：${pol.peer_name}（backup 专线）`;
+
+  // 上限输入框只在切换 PE 时同步服务端值，避免每秒轮询打断输入
+  const limitInput = document.getElementById("prefix-limit-input");
+  if (limitInput.dataset.pe !== selectedPE) {
+    limitInput.value = pol.limit;
+    limitInput.dataset.pe = selectedPE;
+  }
+  const recoverBtn = document.getElementById("recover-neighbor-btn");
+  recoverBtn.disabled = pol.state !== "stopped";
+  recoverBtn.textContent = pol.state === "stopped"
+    ? "手动恢复邻居（当前不超限才整批装入）"
+    : "邻居正常接收中（停收后才可手动恢复）";
+
+  renderNeighborOverview(eng);
+  renderNeighborStatus(pol);
+  renderNeighborList(pol);
+  renderNeighborEvents(pol);
+}
+
+function renderNeighborOverview(eng) {
+  const box = document.getElementById("neighbor-overview");
+  box.innerHTML = "";
+  for (const r of ["A", "B"]) {
+    const p = eng.neighbors[r];
+    const stopped = p.state === "stopped";
+    const card = el("div", {
+      class: "nb-card " + (stopped ? "stopped" : "up") + (r === selectedPE ? " active-pe" : ""),
+      onclick: () => selectPE(r),
+      title: "点击切换到 PE-" + r + " 的演练面板",
+    },
+      el("div", { class: "nb-card-head" },
+        el("strong", {}, eng.sites[r].name + "（本端）"),
+        badge(stopped ? "已停收" : "接收中", stopped ? "b-bad" : "b-ok")),
+      el("div", { class: "muted" }, "备用邻居：" + p.peer_name + " · backup 线"),
+      el("div", { class: "nb-card-count" }, `通告 ${p.count} 条 / 上限 ${p.limit}`),
+      el("div", { class: "muted" },
+        stopped ? "超限停收：该邻居全部备用路径已撤，其他邻居照常"
+                : (p.exceeded ? "计数已超上限（状态待评估）" : "计数在限内，备用路径正常")));
+    box.append(card);
+  }
+}
+
+function renderNeighborStatus(pol) {
+  const box = document.getElementById("nb-status");
+  box.innerHTML = "";
+  const stopped = pol.state === "stopped";
+  const countBadge = pol.exceeded
+    ? badge(`通告 ${pol.count} 条 > 上限 ${pol.limit}`, "b-bad")
+    : badge(`通告 ${pol.count} 条 ≤ 上限 ${pol.limit}`, "b-ok");
+  box.append(el("div", { class: "nb-count-row" },
+    el("span", { class: "nb-count-num" }, String(pol.count)),
+    el("span", { class: "muted" }, "条不同前缀（去重计数；未选作最优路由的也计入）"),
+    countBadge,
+    badge(stopped ? "邻居已停收" : "邻居正常接收", stopped ? "b-bad" : "b-ok")));
+
+  if (pol.stop) {
+    box.append(el("div", { class: "nb-box nb-stop-box" },
+      el("strong", {}, "⛔ 停收原因（触发于 " + fmtTime(pol.stop.at) + "）"),
+      el("div", {}, pol.stop.message)));
+  }
+  if (pol.last_recovery) {
+    const lr = pol.last_recovery;
+    box.append(el("div", { class: "nb-box " + (lr.ok ? "nb-rec-box ok" : "nb-rec-box bad") },
+      el("strong", {}, lr.ok ? "✅ 最近一次手动恢复成功（" + fmtTime(lr.at) + "）"
+                             : "⚠️ 最近一次手动恢复被拒（" + fmtTime(lr.at) + "）"),
+      el("div", {},
+        "恢复时实际处理 / 装入前缀：",
+        el("strong", { class: lr.ok ? "state-off" : "state-on" }, String(lr.loaded)),
+        " 条；当时清单 " + lr.count + " 条 / 上限 " + lr.limit + "。"),
+      el("div", { class: "muted" }, lr.message)));
+  }
+}
+
+function renderNeighborList(pol) {
+  const box = document.getElementById("nb-list");
+  box.innerHTML = "";
+  box.append(el("div", { class: "nb-list-title muted" },
+    `对端备用线通告清单（${pol.advertised.length} 条，点击 × 即逐网段撤回并同步更新清单）：`));
+  const chips = el("div", { class: "chips" });
+  if (!pol.advertised.length) {
+    chips.append(el("span", { class: "muted" }, "（清单为空：没有任何备用通告前缀）"));
+  }
+  for (const p of pol.advertised) {
+    chips.append(el("span", { class: "chip" },
+      el("code", {}, p),
+      el("button", {
+        class: "chip-x", title: "撤回该备用通告（移出清单并计数）",
+        onclick: () => api("/api/backup-route", { router: pol.router, prefix: p, active: false }),
+      }, "×")));
+  }
+  box.append(chips);
+}
+
+function renderNeighborEvents(pol) {
+  const box = document.getElementById("nb-events");
+  box.innerHTML = "";
+  box.append(el("div", { class: "nb-list-title muted" }, "邻居操作记录（最近 12 条，最新在上）："));
+  const ul = el("ul", { class: "event-log" });
+  for (const e of pol.events.slice().reverse()) {
+    ul.append(el("li", { class: "ev-" + e.kind },
+      el("span", { class: "muted" }, "[" + fmtTime(e.at) + "] "), e.message));
+  }
+  box.append(ul);
+}
+
+/* ---------------- ④ 逐网段备用通告（与清单同源） ---------------- */
+
 function renderBackup(eng) {
   const box = document.getElementById("backup-box");
   box.innerHTML = "";
   for (const r of ["A", "B"]) {
+    const neighborStopped = eng.neighbors[r].state === "stopped";
     for (const [prefix, info] of Object.entries(eng.rib[r])) {
       const backup = info.entries.find(e => e.link === "backup");
       const active = backup.active;
+      const effective = backup.effective !== false;
+      let stateLine;
+      if (neighborStopped) {
+        stateLine = "备用邻居因前缀超限停收：该备用路径已随邻居全部撤回（邻居恢复前不参与选路）";
+      } else if (active) {
+        stateLine = "备用表项有效，参与 best-path 选路";
+      } else {
+        stateLine = "已逐网段撤回（不在通告清单中，不参与选路）";
+      }
       box.append(el("div", { class: "rib-card" },
         el("div", { class: "title" },
-          el("strong", {}, "PE-" + r + " → " + prefix),
+          el("strong", {}, "PE-" + r + " → ", el("code", {}, prefix),
+             info.probeable ? "" : el("span", { class: "badge b-muted", style: "margin-left:6px" }, "批量新增网段·无UDP接收端")),
           badge("当前最优: " + (info.best_link || "无"),
                 info.best_link === "backup" ? "b-ok" : info.best_link === "primary" ? "b-info" : "b-bad")),
         el("div", { class: "muted" },
           "备用表项 local_pref " + backup.local_pref + " / metric " + backup.metric +
-          "，状态：" + (active ? "有效" : "已撤回（不参与选路）")),
+          "；" + stateLine +
+          (effective ? "" : "（转发有效=false）")),
         el("div", { style: "margin-top:6px" },
           el("button", {
             class: active ? "warn" : "secondary",
             onclick: () => api("/api/backup-route", { router: r, prefix, active: !active }),
-          }, active ? "撤回备用通告" : "恢复备用通告"))));
+          }, active ? "撤回备用通告（移出清单）" : "恢复备用通告（加回清单）"))));
     }
   }
 }
 
+/* ---------------- ⑤ UDP 试包 ---------------- */
+
 function renderProbeTable(eng) {
   const tb = document.querySelector("#probe-table tbody");
   tb.innerHTML = "";
-  const dirs = [];
-  for (const r of ["A", "B"]) {
-    for (const prefix of Object.keys(eng.rib[r])) dirs.push([r, prefix]);
-  }
-  for (const [r, prefix] of dirs) {
+  for (const d of eng.probe_directions) {
+    const r = d.router, prefix = d.prefix;
     const best = eng.rib[r][prefix].best_link;
     const b = best === "backup" ? badge("backup 备用线", "b-ok")
           : best === "primary" ? badge("primary 主用线", "b-info")
@@ -258,7 +482,7 @@ function renderProbeTable(eng) {
     const delay = () => Math.max(0, parseInt(document.getElementById("delay-input").value || "0", 10));
     tb.append(el("tr", {},
       el("td", {}, "PE-" + r),
-      el("td", {}, el("code", {}, prefix)),
+      el("td", {}, d.label + " ", el("code", {}, prefix)),
       el("td", {}, b),
       el("td", {},
         el("button", { onclick: () => api("/api/probe", { router: r, prefix, reply_delay_ms: delay() }) }, "发试包"))));
@@ -285,19 +509,83 @@ function renderRecords(records, currentGen) {
   if (!rows.length) tb.append(el("tr", {}, el("td", { colspan: 8, class: "muted" }, "暂无试包记录")));
 }
 
+/* ---------------- 面板事件绑定（控件为静态元素，只绑定一次） ---------------- */
+
+document.getElementById("pe-tabs").addEventListener("click", (ev) => {
+  const btn = ev.target.closest(".pe-tab");
+  if (btn) selectPE(btn.dataset.pe);
+});
+
+document.getElementById("set-limit-btn").addEventListener("click", async () => {
+  const input = document.getElementById("prefix-limit-input");
+  const limit = parseInt(input.value, 10);
+  const msg = document.getElementById("nb-action-msg");
+  if (!Number.isInteger(limit) || limit < 0 || limit > 10000) {
+    alert("请输入 0–10000 之间的整数前缀上限");
+    return;
+  }
+  const res = await api("/api/prefix-limit", { router: selectedPE, limit });
+  if (res) {
+    input.value = res.neighbor.limit;
+    msg.textContent = `PE-${selectedPE} 上限已设为 ${res.neighbor.limit}，当前计数 ${res.neighbor.count} 条；` +
+      (res.neighbor.state === "stopped"
+        ? (res.stopped ? "已触发超限停收。" : "邻居仍处停收（粘性），需手动恢复。")
+        : "未超限，邻居正常接收。");
+  }
+});
+
+document.getElementById("replace-list-btn").addEventListener("click", async () => {
+  const text = document.getElementById("prefix-textarea").value;
+  const prefixes = text.split(/[\s,;，；]+/).map(s => s.trim()).filter(Boolean);
+  const msg = document.getElementById("nb-action-msg");
+  if (!prefixes.length) {
+    alert("请先粘贴至少一个 IPv4 前缀（每行一条）");
+    return;
+  }
+  const res = await api("/api/backup-prefixes", { router: selectedPE, prefixes });
+  if (res) {
+    document.getElementById("prefix-textarea").value = "";
+    msg.textContent = `清单已整批替换为 ${res.neighbor.count} 条不同前缀（原始 ${prefixes.length} 个 token，已规范化去重）；` +
+      (res.neighbor.state === "stopped"
+        ? (res.stopped ? "计数超上限，已自动停收并撤回全部备用路径。" : "邻居保持停收，可手动恢复。")
+        : "计数未超上限，清单已装入。");
+  }
+});
+
+document.getElementById("fill-sample-btn").addEventListener("click", () => {
+  const r = selectedPE;
+  // 与所选 PE 的对端业务网段对齐，再加 3 个"批量新增网段"，并夹带重复/主机位写法
+  const base = r === "A"
+    ? ["10.11.1.0/24", "10.11.2.0/24"]
+    : ["10.10.1.0/24", "10.10.2.0/24"];
+  document.getElementById("prefix-textarea").value = [
+    ...base,
+    "172.16.10.0/24", "172.16.11.0/24", "172.16.12.0/24",
+    base[0].replace(".0/24", ".9/24"), // 主机位写法，规范化后与 base[0] 重复
+    "172.16.10.0/24",                  // 完全重复
+  ].join("\n");
+  document.getElementById("nb-action-msg").textContent =
+    "示例已填入：7 个 token 规范化去重后为 5 条（含 1 个主机位写法变体与 1 个完全重复）；把上限设为 2 或 3 后点「整批替换清单」即可触发超限。";
+});
+
+document.getElementById("recover-neighbor-btn").addEventListener("click", async () => {
+  const res = await api("/api/neighbor-recover", { router: selectedPE });
+  if (res) {
+    document.getElementById("nb-action-msg").textContent = res.recovered
+      ? `手动恢复完成：实际整批装入 ${res.loaded} 条前缀。`
+      : `恢复未执行：当前 ${res.count} 条仍超过上限 ${res.limit}，实际装入 0 条，邻居继续停收。`;
+  }
+});
+
 document.getElementById("probe-all").addEventListener("click", async () => {
   const d = Math.max(0, parseInt(document.getElementById("delay-input").value || "0", 10));
-  for (const r of ["A", "B"]) {
-    for (const prefix of Object.keys(state.engine.rib[r])) {
-      await api("/api/probe", { router: r, prefix, reply_delay_ms: d });
-    }
+  for (const dir of state.engine.probe_directions) {
+    await api("/api/probe", { router: dir.router, prefix: dir.prefix, reply_delay_ms: d });
   }
 });
 document.getElementById("probe-all-delayed").addEventListener("click", async () => {
-  for (const r of ["A", "B"]) {
-    for (const prefix of Object.keys(state.engine.rib[r])) {
-      await api("/api/probe", { router: r, prefix, reply_delay_ms: 1500 });
-    }
+  for (const dir of state.engine.probe_directions) {
+    await api("/api/probe", { router: dir.router, prefix: dir.prefix, reply_delay_ms: 1500 });
   }
 });
 
